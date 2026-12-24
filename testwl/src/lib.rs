@@ -865,6 +865,16 @@ impl Server {
         self.display.flush_clients().unwrap();
     }
 
+    #[track_caller]
+    pub fn move_pointer_off(&mut self, surface: SurfaceId) {
+        let pointer = self.state.pointer.as_ref().expect("No pointer created");
+        let data = self.state.surfaces.get(&surface).expect("No such surface");
+
+        pointer.pointer.leave(25, &data.surface);
+        pointer.pointer.frame();
+        self.display.flush_clients().unwrap();
+    }
+
     /// The surfaces that were activated, each with the token that was given for it.
     pub fn activations(&self) -> &[(SurfaceId, String)] {
         &self.state.activations

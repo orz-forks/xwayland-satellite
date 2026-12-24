@@ -75,7 +75,7 @@ use wayland_server::{
     },
 };
 use wl_drm::{client::wl_drm::WlDrm as WlDrmClient, server::wl_drm::WlDrm as WlDrmServer};
-use xcb::x;
+use xcb::{Xid, x};
 
 impl From<&x::CreateNotifyEvent> for WindowDims {
     fn from(value: &x::CreateNotifyEvent) -> Self {
@@ -255,6 +255,7 @@ struct ToplevelData {
 #[derive(Debug)]
 struct PopupData {
     popup: XdgPopup,
+    parent: x::Window,
     positioner: XdgPositioner,
     xdg: XdgSurfaceData,
 }
@@ -483,6 +484,7 @@ pub struct InnerServerState<S: X11Selection> {
     to_focus: Option<FocusData>,
     unfocus: bool,
     last_focused_toplevel: Option<x::Window>,
+    /// The toplevel the pointer is on, or on a popup of.
     last_hovered: Option<x::Window>,
 
     xdg_wm_base: XdgWmBase,
@@ -1245,7 +1247,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
         }
     }
 
-    pub fn set_transient_for(&mut self, window: x::Window, parent: x::Window) {
+    pub fn set_transient_for(&mut self, window: x::Window, parent: Option<x::Window>) {
         let Some(mut win) = self
             .windows
             .get(&window)
@@ -1256,7 +1258,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
             return;
         };
 
-        win.attrs.transient_for = Some(parent);
+        win.attrs.transient_for = parent;
     }
 
     pub fn activate_window(&mut self, window: x::Window) {
@@ -1431,7 +1433,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
 
             let window_data = data.get::<&WindowData>().unwrap();
             if window_data.attrs.role.is_popup() {
-                popup_for = self.last_hovered.or(self.last_focused_toplevel);
+                popup_for = self.popup_parent(&window_data);
                 if popup_for.is_none() {
                     warn!(
                         "window for {:?} marked popup but no parent; making toplevel",
@@ -1563,7 +1565,9 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
             activation_state.activate::<Self>(&surface, token);
         }
 
-        if let Some(parent) = window.attrs.transient_for {
+        // One that would be a popup if it were not as large as the screen stays by itself.
+        let parent = window.attrs.transient_for;
+        if let Some(parent) = parent.filter(|_| !window.attrs.role.is_popup()) {
             'b: {
                 let Some(parent_id) = self.windows.get(&parent).copied() else {
                     warn!(
@@ -1658,6 +1662,46 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
         }
     }
 
+    /// Finds the toplevel to place a popup on: the one it is transient for, or else one of its
+    /// process, preferably the one the pointer is on, then the focused one. A process that has
+    /// none is likely an input method, whose popup belongs where the user types. When nobody knows
+    /// the process, the pointer decides.
+    fn popup_parent(&self, popup: &WindowData) -> Option<x::Window> {
+        let toplevel = |window: x::Window| {
+            let entity = self.world.entity(*self.windows.get(&window)?).ok()?;
+            let role = entity.get::<&SurfaceRole>()?;
+            let is_toplevel = matches!(*role, SurfaceRole::Toplevel(Some(_)));
+            is_toplevel.then(|| (window, entity.get::<&WindowData>().unwrap().pid))
+        };
+        let is_own = |&(_, pid): &(x::Window, Option<u32>)| pid.is_some() && pid == popup.pid;
+
+        // A submenu names its menu.
+        let under = |window: x::Window| {
+            let entity = self.world.entity(*self.windows.get(&window)?).ok()?;
+            match &*entity.get::<&SurfaceRole>()? {
+                SurfaceRole::Popup(Some(popup)) => Some(popup.parent),
+                _ => Some(window),
+            }
+        };
+
+        let used = [self.last_hovered, self.last_focused_toplevel];
+        let used = used.into_iter().flatten().filter_map(toplevel);
+        let named = popup.attrs.transient_for.and_then(under);
+        let named = named.and_then(toplevel);
+        let parent = named
+            .or_else(|| used.clone().find(is_own))
+            .or_else(|| {
+                let own = self.windows.keys().copied().filter_map(toplevel);
+                own.filter(is_own)
+                    .max_by_key(|(window, _)| window.resource_id())
+            })
+            .or_else(|| match popup.pid {
+                Some(_) => used.clone().next_back(),
+                None => used.clone().next(),
+            });
+        parent.map(|(window, _)| window)
+    }
+
     fn create_popup(&mut self, entity: Entity, xdg: XdgSurface, parent: x::Window) -> PopupData {
         let mut query = self
             .world
@@ -1709,6 +1753,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
 
         PopupData {
             popup,
+            parent,
             positioner,
             xdg: XdgSurfaceData {
                 surface: xdg,

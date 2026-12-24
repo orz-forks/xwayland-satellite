@@ -2835,7 +2835,7 @@ fn transient_for_toplevel() {
         },
     );
 
-    f.satellite.set_transient_for(sub_toplevel, toplevel);
+    f.satellite.set_transient_for(sub_toplevel, Some(toplevel));
     f.map_window(&comp, sub_toplevel, &surface.obj, &buffer);
     f.run();
     let id = f.check_new_surface();
@@ -2875,7 +2875,7 @@ fn transient_for_unmapped_group_leader() {
         let (buffer, surface) = comp.create_surface();
         f.new_window(dialog, false, data());
         f.satellite.set_win_hints(dialog, hints);
-        f.satellite.set_transient_for(dialog, leader);
+        f.satellite.set_transient_for(dialog, Some(leader));
         f.map_window(&comp, dialog, &surface.obj, &buffer);
         f.run();
         let id = f.check_new_surface();
@@ -3514,4 +3514,91 @@ fn every_toplevel_is_activated_with_the_token_of_its_process() {
     assert_eq!(open(3, Some(7)), ["of 7"]);
     assert!(open(4, Some(9)).is_empty(), "it has no token");
     assert!(open(5, None).is_empty(), "nobody knows its process");
+}
+
+#[test]
+fn a_popup_is_on_a_toplevel_of_its_process() {
+    let (mut f, comp) = TestFixture::new_with_compositor();
+    TestObject::<WlPointer>::from_request(&comp.seat.obj, wl_seat::Request::GetPointer {});
+    let mut next_window = 0;
+    let mut open = |f: &mut TestFixture<_>, pid, is_popup, transient_for: Option<Window>| {
+        next_window += 1;
+        let window = Window::new(next_window);
+        let dims = WindowDims {
+            width: 50,
+            height: 50,
+            ..Default::default()
+        };
+        let data = WindowData {
+            mapped: true,
+            dims,
+            fullscreen: false,
+        };
+        let (buffer, surface) = comp.create_surface();
+        f.register_window(window, data);
+        f.satellite.new_window(window, is_popup, dims, Some(pid));
+        f.satellite.set_transient_for(window, transient_for);
+        f.map_window(&comp, window, &surface.obj, &buffer);
+        f.run();
+        let id = f.check_new_surface();
+        if is_popup {
+            f.testwl.configure_popup(id);
+        } else {
+            f.testwl.configure_toplevel(id, 50, 50, vec![]);
+        }
+        f.run();
+        (window, id)
+    };
+    let on = |f: &TestFixture<_>, popup: testwl::SurfaceId, toplevel: testwl::SurfaceId| {
+        let xdg = f.testwl.get_surface_data(toplevel).unwrap().xdg();
+        let popup = f.testwl.get_surface_data(popup).unwrap().popup();
+        popup.parent.id() == xdg.surface.id()
+    };
+    let point_at = |f: &mut TestFixture<_>, surface| {
+        f.testwl.move_pointer_to(surface, 1.0, 1.0);
+        f.run();
+    };
+
+    let (first_window, first) = open(&mut f, 7, false, None);
+    let (_, second) = open(&mut f, 7, false, None);
+    let (_, other) = open(&mut f, 8, false, None);
+
+    // The pointer is on one, and the keyboard for another.
+    f.testwl.focus_toplevel(second);
+    f.run();
+    point_at(&mut f, first);
+    let (_, popup) = open(&mut f, 7, true, None);
+    assert!(on(&f, popup, first));
+
+    // It moves on to that one's popup, which another one belongs to. Entering a popup counts
+    // with what follows it.
+    f.testwl.move_pointer_off(first);
+    point_at(&mut f, popup);
+    point_at(&mut f, popup);
+    let (_, submenu) = open(&mut f, 7, true, None);
+    assert!(on(&f, submenu, first));
+
+    // It is on none any more. The first window may not even be visible.
+    f.testwl.move_pointer_off(popup);
+    f.run();
+    let (_, popup) = open(&mut f, 7, true, None);
+    assert!(on(&f, popup, second));
+    let (menu, popup) = open(&mut f, 7, true, Some(first_window));
+    assert!(on(&f, popup, first));
+    let (_, submenu) = open(&mut f, 7, true, Some(menu));
+    assert!(on(&f, submenu, first));
+
+    // The user is in another program.
+    f.testwl.focus_toplevel(other);
+    f.run();
+    point_at(&mut f, other);
+    let (_, popup) = open(&mut f, 7, true, None);
+    assert!(on(&f, popup, second));
+    let (_, popup) = open(&mut f, 8, true, None);
+    assert!(on(&f, popup, other));
+    // This one has no window but its popup, as an input method, which the user types into.
+    f.testwl.move_pointer_off(other);
+    point_at(&mut f, first);
+    let (_, popup) = open(&mut f, 9, true, None);
+    assert!(on(&f, popup, other));
 }

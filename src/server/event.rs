@@ -653,13 +653,15 @@ impl Event for client::wl_pointer::Event {
                 cmd.insert(target, (*scale,));
 
                 let surface_is_popup = matches!(role, SurfaceRole::Popup(_));
+                let toplevel = match role {
+                    SurfaceRole::Popup(popup) => popup.as_ref().map(|popup| popup.parent),
+                    SurfaceRole::Toplevel(_) => Some(*window),
+                };
                 let mut do_enter = || {
                     debug!("pointer entering {} ({serial} {})", surface.id(), scale.0);
                     server.enter(serial, surface, surface_x * scale.0, surface_y * scale.0);
                     connection.raise_to_top(*window);
-                    if !surface_is_popup {
-                        state.last_hovered = Some(*window);
-                    }
+                    state.last_hovered = toplevel;
                     cmd.insert_one(target, CurrentSurface::Xwayland(surface_entity.unwrap()));
                 };
 
@@ -692,6 +694,7 @@ impl Event for client::wl_pointer::Event {
             }
             Self::Leave { serial, surface } => {
                 let _ = state.world.remove_one::<PendingEnter>(target);
+                state.last_hovered = None;
                 if !surface.is_alive() {
                     return;
                 }
