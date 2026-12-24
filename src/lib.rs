@@ -10,6 +10,7 @@ use smithay_client_toolkit::data_device_manager::WritePipe;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::{net::UnixStream, process::ExitStatusExt};
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use wayland_server::{Display, ListeningSocket};
 use xcb::x;
@@ -42,6 +43,10 @@ pub trait RunData {
     }
     fn server(&self) -> Option<UnixStream> {
         None
+    }
+    /// The file to run as Xwayland. The process is named after it.
+    fn xwayland(&self) -> &Path {
+        Path::new("Xwayland")
     }
     fn created_server(&self) {}
     fn connected_server(&self) {}
@@ -84,7 +89,7 @@ pub fn main(mut data: impl RunData) -> Option<()> {
 
     let (ready_tx, ready_rx) = UnixStream::pair().unwrap();
     rustix::io::fcntl_setfd(&ready_tx, rustix::io::FdFlags::empty()).unwrap();
-    let mut xwayland = Command::new("Xwayland");
+    let mut xwayland = Command::new(data.xwayland());
     if let Some(display) = data.display() {
         xwayland.arg(display);
     }
