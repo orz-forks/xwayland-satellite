@@ -2709,3 +2709,65 @@ fn a_selection_goes_with_its_owner() {
     other.verify_clipboard_owner(x::WINDOW_NONE);
     assert!(other.is_alive());
 }
+
+#[test]
+fn text_from_x11_has_its_wayland_name_as_well() {
+    const UTF8: &str = "text/plain;charset=utf-8";
+    let mut f = Fixture::new();
+    let mut connection = Connection::new(&f.display);
+    let window = connection.new_window(connection.root, 0, 0, 20, 20, false);
+    f.map_as_toplevel(&mut connection, window);
+    let atom = |name: &str| {
+        let name = name.as_bytes();
+        let only_if_exists = false;
+        let request = x::InternAtom {
+            only_if_exists,
+            name,
+        };
+        connection.get_reply(&request).atom()
+    };
+    let (utf8_string, utf8_mime) = (atom("UTF8_STRING"), atom(UTF8));
+    // As many as an office program has, with the text at the end.
+    let mut many: Vec<_> = (0..40).map(|n| atom(&format!("type/{n}"))).collect();
+    many.push(utf8_string);
+
+    for targets in [many, vec![utf8_mime, utf8_string]] {
+        connection.set_selection_owner(window, connection.atoms.clipboard);
+        let request = connection.await_selection_request();
+        connection.set_property(
+            request.requestor(),
+            x::ATOM_ATOM,
+            request.property(),
+            &targets,
+        );
+        connection.send_selection_notify(&request);
+        f.wait_and_dispatch();
+
+        let mimes = f.testwl.data_source_mimes();
+        assert!(mimes.contains(&"UTF8_STRING".to_string()), "{mimes:?}");
+        let named = mimes.iter().filter(|mime| *mime == UTF8).count();
+        assert_eq!(named, 1, "{mimes:?}");
+        // The program is asked for what it said it has.
+        let of_program = if targets.contains(&utf8_mime) {
+            utf8_mime
+        } else {
+            utf8_string
+        };
+        let pasted = f.testwl.clipboard_paste_data(|mime, _| {
+            let request = connection.await_selection_request();
+            if mime == UTF8 {
+                assert_eq!(request.target(), of_program);
+            }
+            connection.set_property(
+                request.requestor(),
+                request.target(),
+                request.property(),
+                "grüß".as_bytes(),
+            );
+            connection.send_selection_notify(&request);
+            true
+        });
+        let text = pasted.iter().find(|data| data.mime_type == UTF8).unwrap();
+        assert_eq!(text.data, "grüß".as_bytes());
+    }
+}

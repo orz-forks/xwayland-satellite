@@ -18,6 +18,12 @@ struct SelectionTargetId {
     source: Option<String>,
 }
 
+/// What text is called on Wayland.
+const UTF8_MIME: &str = "text/plain;charset=utf-8";
+
+/// How many types a selection may have. Office programs have some dozens.
+const MOST_TARGETS: u32 = 4096;
+
 struct PendingSelectionData {
     target: x::Atom,
     property: x::Atom,
@@ -443,7 +449,7 @@ impl<T: SelectionType> SelectionDataImpl for SelectionData<T> {
             property: dest_property,
             r#type: x::ATOM_ATOM,
             long_offset: 0,
-            long_length: 20,
+            long_length: MOST_TARGETS,
         })) {
             Ok(reply) => reply,
             Err(e) => {
@@ -485,7 +491,7 @@ impl<T: SelectionType> SelectionDataImpl for SelectionData<T> {
         }
 
         let selection = get_atom_name(connection, self.atom);
-        let mimes = targets
+        let mut mimes: Vec<_> = targets
             .iter()
             .copied()
             .filter(|atom| ![atoms.targets, atoms.multiple, atoms.save_targets].contains(atom))
@@ -506,6 +512,19 @@ impl<T: SelectionType> SelectionDataImpl for SelectionData<T> {
                 }
             })
             .collect();
+
+        // Many X11 programs have text under this name alone, and most Wayland programs look for
+        // it under the other one.
+        if !mimes.iter().any(|mime| mime.name == UTF8_MIME)
+            && let Some(utf8) = mimes.iter().find(|mime| mime.target == atoms.utf8_string)
+        {
+            mimes.push(SelectionTargetId {
+                name: UTF8_MIME.to_string(),
+                target: utf8.target,
+                property: utf8.property,
+                source: None,
+            });
+        }
 
         let selection = Rc::new(Selection {
             mimes,
