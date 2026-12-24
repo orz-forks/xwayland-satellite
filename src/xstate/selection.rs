@@ -1,13 +1,15 @@
 use super::{XState, get_atom_name};
-use crate::server::selection::{Clipboard, ForeignSelection, Primary, SelectionType};
+use crate::server::selection::{Clipboard, ForeignSelection, Primary, SelectionType, wait_for};
 use crate::{RealServerState, X11Selection};
 use log::{debug, error, warn};
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::PollFlags;
+use rustix::fs::OFlags;
 use smithay_client_toolkit::data_device_manager::WritePipe;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Result, Write};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use xcb::x;
 
 #[derive(Debug)]
@@ -17,6 +19,17 @@ struct SelectionTargetId {
     property: x::Atom,
     source: Option<String>,
 }
+
+/// How long a program that pastes may read nothing. What it has by then is all it gets.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// How long a program that did not hand over what it copied is not asked again. What was asked for
+/// meanwhile comes at once, and so do the other types a program tries after a refusal. Everything
+/// would wait for each of them.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// How much fits into the pipe of a paste: as much as any user may have.
+const ROOM: usize = 1 << 20;
 
 /// What text is called on Wayland.
 const UTF8_MIME: &str = "text/plain;charset=utf-8";
@@ -58,6 +71,8 @@ impl X11Selection for Selection {
             // To remedy this, every target requested by Wayland is put into a FIFO queue and the
             // `ConvertSelection` starting the next request is not sent until `next_conversion`
             // closes the `WritePipe`, marking termination of that request.
+            // So that a program which reads with a pause gets all of it.
+            let _ = rustix::pipe::fcntl_setpipe_size(&pipe, ROOM);
             self.pending.borrow_mut().push_back(PendingSelectionData {
                 target: target.target,
                 property: target.property,
@@ -171,17 +186,18 @@ impl Selection {
             }
         };
 
-        // Since the WritePipe given to us can have the O_NONBLOCK flag, we must respect that and
-        // use `select` to monitor when the pipe is available to do more I/O.
+        // The program that reads may stop to, and everything else waits for this.
         fn write_all(pipe: &mut WritePipe, mut buf: &[u8]) -> Result<()> {
+            let until = Instant::now() + PATIENCE;
+            let flags = rustix::fs::fcntl_getfl(&*pipe)?;
+            rustix::fs::fcntl_setfl(&*pipe, flags | OFlags::NONBLOCK)?;
             while !buf.is_empty() {
                 match pipe.write(buf) {
                     Ok(0) => return Err(Error::from(ErrorKind::WriteZero)),
                     Ok(n) => buf = &buf[n..],
                     Err(ref e) if e.kind() == ErrorKind::Interrupted => {}
                     Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-                        let mut pollfds = [PollFd::new(pipe, PollFlags::OUT)];
-                        poll(&mut pollfds, None)?;
+                        wait_for(&*pipe, PollFlags::OUT, until)?;
                     }
                     Err(e) => return Err(e),
                 }
@@ -242,6 +258,8 @@ pub struct WaylandSelection<T: SelectionType> {
     mimes: Vec<SelectionTargetId>,
     inner: ForeignSelection<T>,
     incr_data: Option<WaylandIncrInfo>,
+    /// When its program was last given up on.
+    hung: Option<Instant>,
 }
 
 impl<T: SelectionType> WaylandSelection<T> {
@@ -560,6 +578,7 @@ impl<T: SelectionType> SelectionDataImpl for SelectionData<T> {
             mimes,
             inner,
             incr_data,
+            hung,
         })) = &mut self.current_selection
         else {
             warn!("Got selection request, but we don't seem to be the selection owner");
@@ -599,7 +618,17 @@ impl<T: SelectionType> SelectionDataImpl for SelectionData<T> {
                 .as_ref()
                 .cloned()
                 .unwrap_or_else(|| target.name.clone());
-            let data = inner.receive(mime_name, server_state);
+            if hung.is_some_and(|hung| hung.elapsed() < PAUSE) {
+                return false;
+            }
+            let data = match inner.receive(mime_name, server_state) {
+                Ok(data) => data,
+                Err(e) => {
+                    warn!("Failed to read selection data: {e:?}");
+                    *hung = (e.kind() == ErrorKind::TimedOut).then(Instant::now);
+                    return false;
+                }
+            };
             if data.len() > max_req_bytes {
                 if let Err(e) = connection.send_and_check_request(&x::ChangeWindowAttributes {
                     window: request.requestor(),
@@ -752,6 +781,7 @@ impl XState {
                     mimes,
                     inner: selection,
                     incr_data: None,
+                    hung: None,
                 }));
 
             debug!("Clipboard set from Wayland");
@@ -804,6 +834,7 @@ impl XState {
                     mimes,
                     inner: selection,
                     incr_data: None,
+                    hung: None,
                 }));
             debug!("Primary set from Wayland");
         }

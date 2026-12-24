@@ -1242,7 +1242,12 @@ impl Dispatch<ZwpPrimarySelectionOfferV1, Vec<PasteData>> for State {
                     .position(|data| data.mime_type == mime_type)
                     .unwrap_or_else(|| panic!("Invalid mime type: {mime_type}"));
 
-                PipeWriter::from(fd).write_all(&data[pos].data).unwrap();
+                let written = PipeWriter::from(fd).write_all(&data[pos].data);
+                match written {
+                    // It took too long, and nobody waits any more.
+                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+                    written => written.unwrap(),
+                }
             }
             Request::Destroy => {}
             other => todo!("{other:?}"),
@@ -1326,7 +1331,11 @@ impl Dispatch<WlDataOffer, Vec<PasteData>> for State {
                     .position(|data| data.mime_type == mime_type)
                     .unwrap_or_else(|| panic!("Invalid mime type: {mime_type}"));
 
-                PipeWriter::from(fd).write_all(&data[pos].data).unwrap();
+                match PipeWriter::from(fd).write_all(&data[pos].data) {
+                    // It took too long, and nobody waits any more.
+                    Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+                    written => written.unwrap(),
+                }
             }
             wl_data_offer::Request::Destroy => {}
             other => todo!("unhandled request: {other:?}"),

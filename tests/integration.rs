@@ -2848,3 +2848,50 @@ fn a_dismissed_menu_closes_for_its_program() {
     let attributes = connection.get_reply(&x::GetWindowAttributes { window: popup });
     assert_eq!(attributes.map_state(), x::MapState::Unmapped);
 }
+
+#[test]
+fn a_program_that_hangs_holds_up_a_paste_for_a_moment() {
+    let mut f = Fixture::new();
+    let mut connection = Connection::new(&f.display);
+    let window = connection.new_window(connection.root, 0, 0, 20, 20, false);
+    connection.get_selection_owner_change_events(true, window);
+    f.map_as_toplevel(&mut connection, window);
+    f.testwl.create_data_offer(vec![testwl::PasteData {
+        mime_type: "text/plain".into(),
+        data: b"boingloings".to_vec(),
+    }]);
+    connection.await_selection_owner_change();
+    connection.get_selection_owner_change_events(false, window);
+
+    // Two at once, as programs ask for one type after the other.
+    let begun = Instant::now();
+    for _ in 0..2 {
+        connection
+            .send_and_check_request(&x::ConvertSelection {
+                requestor: window,
+                selection: connection.atoms.clipboard,
+                target: connection.atoms.mime1,
+                property: connection.atoms.mime1,
+                time: x::CURRENT_TIME,
+            })
+            .unwrap();
+    }
+    // The compositor is not run meanwhile, and with it the program that copied.
+    for _ in 0..2 {
+        let answer = loop {
+            if let Some(event) = connection.poll_for_event().unwrap() {
+                break event;
+            }
+            assert!(begun.elapsed() < Duration::from_secs(8), "no answer");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let xcb::Event::X(x::Event::SelectionNotify(answer)) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(answer.property(), x::ATOM_NONE);
+    }
+
+    // Everything goes on.
+    let other = connection.new_window(connection.root, 0, 0, 20, 20, false);
+    f.map_as_toplevel(&mut connection, other);
+}

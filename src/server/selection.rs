@@ -7,6 +7,8 @@ use wayland_client::globals::GlobalList;
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::{Proxy, QueueHandle};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
 use smithay_client_toolkit::data_device_manager::{
     DataDeviceManagerState, data_device::DataDevice,
     data_offer::SelectionOffer as WlSelectionOffer, data_source::CopyPasteSource,
@@ -16,7 +18,33 @@ use smithay_client_toolkit::primary_selection::device::PrimarySelectionDevice;
 use smithay_client_toolkit::primary_selection::offer::PrimarySelectionOffer;
 use smithay_client_toolkit::primary_selection::selection::PrimarySelectionSource;
 use std::io::Read;
+use std::os::fd::AsFd;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
+
+/// How long the program at the other end of a paste may take. One that copied a large picture turns
+/// it into a file only now.
+///
+/// Every X11 window waits for it. The compositor even ends the connection when nobody reads what it
+/// says for long.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Waits until the pipe of a paste can be read or written, until then at the latest.
+pub(crate) fn wait_for(pipe: impl AsFd, flags: PollFlags, until: Instant) -> std::io::Result<()> {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let timeout = Timespec {
+            tv_sec: left.as_secs() as _,
+            tv_nsec: left.subsec_nanos() as _,
+        };
+        match poll(&mut [PollFd::new(&pipe, flags)], Some(&timeout)) {
+            Ok(0) => return Err(std::io::ErrorKind::TimedOut.into()),
+            Ok(_) => return Ok(()),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
 
 pub(super) struct SelectionStates<S: X11Selection> {
     clipboard: Option<SelectionState<S, Clipboard>>,
@@ -163,16 +191,26 @@ pub struct ForeignSelection<T: SelectionType> {
 
 #[allow(private_bounds)]
 impl<T: SelectionType> ForeignSelection<T> {
+    /// Fails for a program that does not hand over what it copied.
     pub(crate) fn receive(
         &self,
         mime_type: String,
         state: &ServerState<impl XConnection>,
-    ) -> Vec<u8> {
-        let mut pipe = T::receive_offer(&self.inner, mime_type).unwrap();
-        state.queue.flush().unwrap();
+    ) -> std::io::Result<Vec<u8>> {
+        let mut pipe = T::receive_offer(&self.inner, mime_type)?;
+        state.queue.flush().map_err(std::io::Error::other)?;
+        let until = Instant::now() + PATIENCE;
         let mut data = Vec::new();
-        pipe.read_to_end(&mut data).unwrap();
-        data
+        let mut part = [0; 1 << 16];
+        loop {
+            wait_for(&pipe, PollFlags::IN, until)?;
+            match pipe.read(&mut part) {
+                Ok(0) => return Ok(data),
+                Ok(length) => data.extend_from_slice(&part[..length]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
