@@ -85,10 +85,9 @@ impl<S: X11Selection> InnerServerState<S> {
         let events = T::get_events(&mut self.world);
 
         for (mime_type, fd) in std::mem::take(&mut events.requests) {
-            let SelectionData::X11 { data, .. } = state.source.as_ref().unwrap() else {
-                unreachable!("Got selection request without having set the selection?")
-            };
-            if let Some(data) = data.upgrade() {
+            if let Some(SelectionData::X11 { data, .. }) = &state.source
+                && let Some(data) = data.upgrade()
+            {
                 data.write_to(&mime_type, fd);
             }
         }
@@ -128,6 +127,17 @@ impl<S: X11Selection> InnerServerState<S> {
             {
                 T::set_selection(inner, state.device.as_ref().unwrap(), serial);
             }
+        }
+    }
+
+    /// Takes the selection back from the compositor: its owner is gone, and nobody could paste it.
+    pub(crate) fn unset_selection_source<T: SelectionType>(&mut self) {
+        if let Some(state) = T::selection_state(&mut self.selection_states)
+            && let Some(SelectionData::X11 { .. }) = state.source
+        {
+            state.source = None;
+            // What the compositor offers is the same selection.
+            T::get_events(&mut self.world).offer = None;
         }
     }
 

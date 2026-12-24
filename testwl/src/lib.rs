@@ -787,6 +787,25 @@ impl Server {
         ret
     }
 
+    /// Offers the clipboard to the client it is from, as compositors do.
+    pub fn offer_clipboard_back(&mut self) {
+        let clipboard = self.state.clipboard.take();
+        let source = clipboard.as_ref().expect("No selection set on data device");
+        let source: &Mutex<DataSourceData> = source.data().unwrap();
+        let mimes = source.lock().unwrap().mimes.clone();
+        let of_mime = |mime_type| PasteData {
+            mime_type,
+            data: Vec::new(),
+        };
+        self.create_data_offer(mimes.into_iter().map(of_mime).collect());
+        self.state.clipboard = clipboard;
+    }
+
+    /// Whether there is a clipboard, and a primary selection.
+    pub fn has_selections(&self) -> (bool, bool) {
+        (self.state.clipboard.is_some(), self.state.primary.is_some())
+    }
+
     pub fn data_source_exists(&self) -> bool {
         self.state.clipboard.is_none()
     }

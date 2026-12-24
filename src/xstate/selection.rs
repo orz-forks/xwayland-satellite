@@ -328,6 +328,7 @@ trait SelectionDataImpl {
     ) -> bool;
     fn atom(&self) -> x::Atom;
     fn selection_clear(&mut self);
+    fn owner_gone(&mut self, server_state: &mut RealServerState);
 }
 
 impl<T: SelectionType> SelectionData<T> {
@@ -388,6 +389,13 @@ impl<T: SelectionType> SelectionDataImpl for SelectionData<T> {
 
     fn selection_clear(&mut self) {
         self.current_selection = None;
+    }
+
+    fn owner_gone(&mut self, server_state: &mut RealServerState) {
+        if self.x11_selection().is_some() {
+            self.current_selection = None;
+        }
+        server_state.unset_selection_source::<T>();
     }
 
     fn handle_new_owner(
@@ -920,7 +928,7 @@ impl XState {
                     xcb::xfixes::SelectionEvent::SelectionClientClose
                     | xcb::xfixes::SelectionEvent::SelectionWindowDestroy => {
                         debug!("Selection owner destroyed, selection will be unset");
-                        self.selection_state.clipboard.current_selection = None;
+                        get_selection_data!(x).owner_gone(server_state);
                     }
                 },
                 x if x == self.atoms.xsettings => match e.subtype() {

@@ -2670,3 +2670,42 @@ fn dialog_transient_for_unmapped_leader() {
         Some(&main_data.toplevel().toplevel)
     );
 }
+
+#[test]
+fn a_selection_goes_with_its_owner() {
+    let mut f = Fixture::new();
+    let mut other = Connection::new(&f.display);
+    let window = other.new_window(other.root, 0, 0, 20, 20, false);
+    f.map_as_toplevel(&mut other, window);
+
+    let mut connection = Connection::new(&f.display);
+    let mut select = |selection| {
+        let owner = connection.new_window(connection.root, 0, 0, 20, 20, false);
+        connection.set_selection_owner(owner, selection);
+        let request = connection.await_selection_request();
+        connection.set_property(
+            request.requestor(),
+            x::ATOM_ATOM,
+            request.property(),
+            &[connection.atoms.targets, connection.atoms.mime1],
+        );
+        connection.send_selection_notify(&request);
+        f.wait_and_dispatch();
+        owner
+    };
+    let (clipboard, primary) = (other.atoms.clipboard, other.atoms.primary);
+    let primary = select(primary);
+    select(clipboard);
+    assert_eq!(f.testwl.has_selections(), (true, true));
+
+    // With the window alone, and with the whole program.
+    connection.destroy_window(primary);
+    f.wait_and_dispatch();
+    assert_eq!(f.testwl.has_selections(), (true, false));
+    f.testwl.offer_clipboard_back();
+    drop(connection);
+    f.wait_and_dispatch();
+    assert_eq!(f.testwl.has_selections(), (false, false));
+    other.verify_clipboard_owner(x::WINDOW_NONE);
+    assert!(other.is_alive());
+}
