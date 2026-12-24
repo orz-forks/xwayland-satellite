@@ -3478,3 +3478,40 @@ fn decorations_max_height_int_max() {
 /// See Pointer::handle_event for an explanation.
 #[test]
 fn popup_pointer_motion_workaround() {}
+
+#[test]
+fn every_toplevel_is_activated_with_the_token_of_its_process() {
+    let (mut f, comp) = TestFixture::new_with_compositor();
+    f.satellite.toplevel_token = Some(|pid| (pid != 9).then(|| format!("of {pid}")));
+    let mut open = |window, pid| {
+        let window = Window::new(window);
+        let dims = WindowDims {
+            width: 50,
+            height: 50,
+            ..Default::default()
+        };
+        let data = WindowData {
+            mapped: true,
+            dims,
+            fullscreen: false,
+        };
+        let (buffer, surface) = comp.create_surface();
+        f.register_window(window, data);
+        f.satellite.new_window(window, false, dims, pid);
+        f.map_window(&comp, window, &surface.obj, &buffer);
+        f.run();
+        let id = f.check_new_surface();
+        let activations = f.testwl.activations();
+        let of_window = activations.iter().filter(|(surface, _)| *surface == id);
+        of_window
+            .map(|(_, token)| token.clone())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(open(1, Some(7)), ["of 7"]);
+    assert_eq!(open(2, Some(8)), ["of 8"]);
+    // Not only the first one of a process.
+    assert_eq!(open(3, Some(7)), ["of 7"]);
+    assert!(open(4, Some(9)).is_empty(), "it has no token");
+    assert!(open(5, None).is_empty(), "nobody knows its process");
+}

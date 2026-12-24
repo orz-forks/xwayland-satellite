@@ -132,11 +132,18 @@ struct WindowData {
     mapped: bool,
     attrs: WindowAttributes,
     output_offset: WindowOutputOffset,
+    /// Of the process that created the window.
+    pid: Option<u32>,
     activation_token: Option<String>,
 }
 
 impl WindowData {
-    fn new(override_redirect: bool, dims: WindowDims, activation_token: Option<String>) -> Self {
+    fn new(
+        override_redirect: bool,
+        dims: WindowDims,
+        pid: Option<u32>,
+        activation_token: Option<String>,
+    ) -> Self {
         Self {
             mapped: false,
             attrs: WindowAttributes {
@@ -146,6 +153,7 @@ impl WindowData {
                 ..Default::default()
             },
             output_offset: WindowOutputOffset::default(),
+            pid,
             activation_token,
         }
     }
@@ -487,6 +495,8 @@ pub struct InnerServerState<S: X11Selection> {
     selection_states: selection::SelectionStates<S>,
     last_kb_serial: Option<(client::wl_seat::WlSeat, u32)>,
     activation_state: Option<ActivationState>,
+    /// See [`crate::RunData::toplevel_token`].
+    pub(crate) toplevel_token: Option<fn(u32) -> Option<String>>,
     global_output_offset: GlobalOutputOffset,
     global_offset_updated: bool,
     updated_outputs: Vec<Entity>,
@@ -587,6 +597,7 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
             selection_states,
             last_kb_serial: None,
             activation_state,
+            toplevel_token: None,
             global_output_offset: GlobalOutputOffset {
                 x: GlobalOutputOffsetDimension {
                     owner: None,
@@ -899,7 +910,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
 
         let id = self.world.spawn((
             window,
-            WindowData::new(override_redirect, dims, activation_token),
+            WindowData::new(override_redirect, dims, pid, activation_token),
         ));
 
         self.windows.insert(window, id);
@@ -1542,10 +1553,13 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
             .flatten()
             .unzip();
 
-        if let (Some(activation_state), Some(token)) = (
-            self.activation_state.as_ref(),
-            window.activation_token.clone(),
-        ) {
+        let activation_token = match self.toplevel_token {
+            Some(token_for) => window.pid.and_then(token_for),
+            None => window.activation_token.clone(),
+        };
+        if let (Some(activation_state), Some(token)) =
+            (self.activation_state.as_ref(), activation_token)
+        {
             activation_state.activate::<Self>(&surface, token);
         }
 

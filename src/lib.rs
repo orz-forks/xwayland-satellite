@@ -57,6 +57,12 @@ pub trait RunData {
     fn max_req_len_bytes(&self) -> Option<usize> {
         None
     }
+    /// Gives the token to activate each new toplevel with before it is mapped, for the pid of its
+    /// process. Without it, that is the one in the environment of the process, and only for the
+    /// first window the process creates.
+    fn toplevel_token(&self) -> Option<fn(u32) -> Option<String>> {
+        None
+    }
 }
 
 pub const fn timespec_from_millis(millis: u64) -> Timespec {
@@ -162,6 +168,7 @@ pub fn main(mut data: impl RunData) -> Option<()> {
     };
 
     let mut server_state = EarlyServerState::new(dh, data.server(), connection);
+    server_state.toplevel_token = data.toplevel_token();
     server_state.run();
 
     // Remove the lifetimes on our fds to avoid borrowing issues, since we know they will exist for
