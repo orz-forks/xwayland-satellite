@@ -24,6 +24,10 @@ pub trait XConnection: Sized + 'static {
     fn send_take_focus(&mut self, window: x::Window);
     fn close_window(&mut self, window: x::Window);
     fn unmap_window(&mut self, window: x::Window);
+    /// Closes a popup the user has left.
+    fn dismiss_popup(&mut self, window: x::Window) {
+        self.unmap_window(window);
+    }
     fn raise_to_top(&mut self, window: x::Window);
 }
 

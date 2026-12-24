@@ -125,7 +125,7 @@ impl XState {
                     xcb::Extension::XFixes,
                     xcb::Extension::Res,
                 ],
-                &[],
+                &[xcb::Extension::Test],
             )
             .unwrap(),
         );
@@ -1285,6 +1285,12 @@ pub enum MoveResizeDirection {
     Cancel,
 }
 
+// The numbers of these events in the protocol. The types there are for them do not tell the second
+// from the first.
+const BUTTON_PRESS: u8 = 4;
+const BUTTON_RELEASE: u8 = 5;
+const MOTION_NOTIFY: u8 = 6;
+
 pub struct RealConnection {
     atoms: Atoms,
     connection: Rc<xcb::Connection>,
@@ -1300,6 +1306,67 @@ impl RealConnection {
             outputs: Default::default(),
             primary_output: Xid::none(),
         }
+    }
+
+    /// Has the program that grabbed the pointer, as those do that show a menu, see a press outside
+    /// of its windows, which closes the menu. Returns whether there is such a program.
+    ///
+    /// When the menu is only unmapped, the program goes on as if it were open: what the user types
+    /// next chooses in it.
+    fn press_outside(&self) -> bool {
+        let mut extensions = self.connection.active_extensions();
+        if !extensions.any(|extension| extension == xcb::Extension::Test) {
+            return false;
+        }
+        let root = self.connection.get_setup().roots().next().unwrap().root();
+        // The grab must not end before the press, which would be for some window then.
+        self.connection.send_request(&x::GrabServer {});
+        let grab = self
+            .connection
+            .wait_for_reply(self.connection.send_request(&x::GrabPointer {
+                owner_events: false,
+                grab_window: root,
+                event_mask: x::EventMask::empty(),
+                pointer_mode: x::GrabMode::Async,
+                keyboard_mode: x::GrabMode::Async,
+                confine_to: x::WINDOW_NONE,
+                cursor: x::CURSOR_NONE,
+                time: x::CURRENT_TIME,
+            }));
+        let status = grab.map(|grab| grab.status());
+        match status {
+            Ok(x::GrabStatus::Success) => {
+                self.connection.send_request(&x::UngrabPointer {
+                    time: x::CURRENT_TIME,
+                });
+            }
+            Ok(x::GrabStatus::AlreadyGrabbed) => {
+                // It is taken to be in the last corner of the screen.
+                let (x, y) = (i16::MAX, i16::MAX);
+                for (kind, button) in [
+                    // The first one after the real pointer moved counts for nothing.
+                    (MOTION_NOTIFY, 0),
+                    (MOTION_NOTIFY, 0),
+                    (BUTTON_PRESS, 1),
+                    (BUTTON_RELEASE, 1),
+                ] {
+                    self.connection.send_request(&xcb::xtest::FakeInput {
+                        r#type: kind,
+                        detail: button,
+                        time: x::CURRENT_TIME,
+                        root,
+                        root_x: x,
+                        root_y: y,
+                        deviceid: 0,
+                    });
+                }
+            }
+            _ => debug!("cannot tell whether the pointer is grabbed: {status:?}"),
+        }
+        if let Err(e) = self.connection.send_and_check_request(&x::UngrabServer {}) {
+            warn!("Failed to let go of the X server: {e:?}");
+        }
+        matches!(status, Ok(x::GrabStatus::AlreadyGrabbed))
     }
 
     fn update_outputs(&mut self, root: x::Window) {
@@ -1506,6 +1573,13 @@ impl XConnection for RealConnection {
             self.connection
                 .send_and_check_request(&x::UnmapWindow { window })
         );
+    }
+
+    fn dismiss_popup(&mut self, window: x::Window) {
+        // GTK closes a menu with the release, if it is still there.
+        if !self.press_outside() {
+            self.unmap_window(window);
+        }
     }
 
     fn raise_to_top(&mut self, window: x::Window) {

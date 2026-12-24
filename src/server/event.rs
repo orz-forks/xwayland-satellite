@@ -461,9 +461,26 @@ impl SurfaceEvents {
             }
             xdg_popup::Event::Repositioned { .. } => {}
             xdg_popup::Event::PopupDone => {
-                state
-                    .connection
-                    .unmap_window(*data.get::<&x::Window>().unwrap());
+                let window = *data.get::<&x::Window>().unwrap();
+                let pid_of = |entity: Entity| {
+                    let window = state.world.get::<&WindowData>(entity);
+                    window.ok().and_then(|window| window.pid)
+                };
+                // Whether its program can have grabbed the pointer for it. The grab may be that of
+                // another program otherwise, such as a game, which must not get the press.
+                let may_be_grabbed = match data.get::<&SurfaceRole>().as_deref() {
+                    Some(SurfaceRole::Popup(Some(popup))) => {
+                        let parent = state.windows.get(&popup.parent).copied();
+                        let pid = pid_of(target);
+                        popup.xdg.configured && pid.is_some() && parent.and_then(pid_of) == pid
+                    }
+                    _ => false,
+                };
+                if may_be_grabbed {
+                    state.connection.dismiss_popup(window);
+                } else {
+                    state.connection.unmap_window(window);
+                }
             }
             other => todo!("{other:?}"),
         }

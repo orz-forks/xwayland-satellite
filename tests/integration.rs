@@ -2771,3 +2771,80 @@ fn text_from_x11_has_its_wayland_name_as_well() {
         assert_eq!(text.data, "grüß".as_bytes());
     }
 }
+
+#[test]
+fn a_dismissed_menu_closes_for_its_program() {
+    let mut f = Fixture::new();
+    let mut connection = Connection::new(&f.display);
+    // Without one, the screen of the X server has no room.
+    f.create_output(0, 0);
+    f.wait_and_dispatch();
+    let toplevel = connection.new_window(connection.root, 0, 0, 200, 200, false);
+    connection.get_button_press_events(toplevel);
+    let surface = f.map_as_toplevel(&mut connection, toplevel);
+    f.testwl.move_pointer_to(surface, 10.0, 10.0);
+    f.wait_and_dispatch();
+
+    for is_menu in [true, false] {
+        let popup = connection.new_window(connection.root, 0, 0, 20, 20, true);
+        let surface = f.map_as_popup(&mut connection, popup);
+        if is_menu {
+            let grab = connection.get_reply(&x::GrabPointer {
+                owner_events: true,
+                grab_window: popup,
+                event_mask: x::EventMask::BUTTON_PRESS | x::EventMask::BUTTON_RELEASE,
+                pointer_mode: x::GrabMode::Async,
+                keyboard_mode: x::GrabMode::Async,
+                confine_to: x::WINDOW_NONE,
+                cursor: x::CURSOR_NONE,
+                time: x::CURRENT_TIME,
+            });
+            assert_eq!(grab.status(), x::GrabStatus::Success);
+        }
+        f.testwl.popup_done(surface);
+        f.wait_and_dispatch();
+
+        if is_menu {
+            let press = connection.await_button_press();
+            assert_eq!(press.event(), popup, "it is for who has the grab");
+            assert!(press.root_x() >= 200 && press.root_y() >= 200, "{press:?}");
+            let release = connection.await_event();
+            assert!(
+                matches!(release, xcb::Event::X(x::Event::ButtonRelease(_))),
+                "{release:?}"
+            );
+            connection.unmap_window(popup);
+            f.wait_and_dispatch();
+        }
+        let event = connection.poll_for_event().unwrap();
+        assert!(event.is_none(), "a tooltip has nothing to close: {event:?}");
+        let attributes = connection.get_reply(&x::GetWindowAttributes { window: popup });
+        assert_eq!(attributes.map_state(), x::MapState::Unmapped);
+    }
+
+    // This one was never shown, and another program has the pointer.
+    let mut other = Connection::new(&f.display);
+    let grabbing = other.new_window(other.root, 0, 0, 20, 20, true);
+    f.map_as_popup(&mut other, grabbing);
+    let grab = other.get_reply(&x::GrabPointer {
+        owner_events: false,
+        grab_window: grabbing,
+        event_mask: x::EventMask::BUTTON_PRESS | x::EventMask::POINTER_MOTION,
+        pointer_mode: x::GrabMode::Async,
+        keyboard_mode: x::GrabMode::Async,
+        confine_to: x::WINDOW_NONE,
+        cursor: x::CURSOR_NONE,
+        time: x::CURRENT_TIME,
+    });
+    assert_eq!(grab.status(), x::GrabStatus::Success);
+    let popup = connection.new_window(connection.root, 0, 0, 20, 20, true);
+    connection.map_window(popup);
+    f.wait_and_dispatch();
+    let surface = f.testwl.last_created_surface_id().unwrap();
+    f.testwl.popup_done(surface);
+    f.wait_and_dispatch();
+    let event = other.poll_for_event().unwrap();
+    assert!(event.is_none(), "it has nothing to do with it: {event:?}");
+    let attributes = connection.get_reply(&x::GetWindowAttributes { window: popup });
+    assert_eq!(attributes.map_state(), x::MapState::Unmapped);
+}
