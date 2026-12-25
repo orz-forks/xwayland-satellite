@@ -91,6 +91,9 @@ pub fn main(mut data: impl RunData) -> Option<()> {
     let socket = ListeningSocket::bind_auto("xwls", 1..=128).unwrap();
     let mut display = Display::new().unwrap();
     let dh = display.handle();
+    // As much as KWin keeps. With the 4 KiB there are otherwise, an Xwayland that is busy for a
+    // moment under a moving pointer loses its connection, and all programs with it.
+    dh.set_default_max_buffer_size(1 << 20);
     data.created_server();
 
     let (xsock_wl, xsock_xwl) = UnixStream::pair().unwrap();
