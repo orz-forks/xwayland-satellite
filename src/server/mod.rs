@@ -249,6 +249,7 @@ struct ToplevelData {
     toplevel: XdgToplevel,
     xdg: XdgSurfaceData,
     fullscreen: bool,
+    maximized: bool,
     decoration: decoration::DecorationsData,
 }
 
@@ -1132,6 +1133,21 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
         !win.mapped || win.attrs.role.is_popup()
     }
 
+    /// The geometry a window has to keep whatever its program asks for: that of one the compositor
+    /// has maximized. Not of one that has only a single size.
+    pub fn imposed_dims(&self, window: x::Window) -> Option<WindowDims> {
+        let entity = self.world.entity(*self.windows.get(&window)?).ok()?;
+        let role = entity.get::<&SurfaceRole>()?;
+        let SurfaceRole::Toplevel(Some(toplevel)) = &*role else {
+            return None;
+        };
+        let attrs = &entity.get::<&WindowData>()?.attrs;
+        let hints = attrs.size_hints;
+        let is_fixed =
+            hints.is_some_and(|hints| hints.min_size.is_some() && hints.min_size == hints.max_size);
+        ((toplevel.maximized || toplevel.fullscreen) && !is_fixed).then_some(attrs.dims)
+    }
+
     pub fn reconfigure_window(&mut self, event: x::ConfigureNotifyEvent) {
         let Some((mut win, data)) = self
             .windows
@@ -1642,6 +1658,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
             },
             toplevel,
             fullscreen: false,
+            maximized: false,
             decoration: DecorationsData {
                 wl: wl_decoration,
                 satellite: sat_decoration,

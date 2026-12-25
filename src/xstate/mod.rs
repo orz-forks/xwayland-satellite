@@ -487,7 +487,8 @@ impl XState {
                     let mut list = Vec::new();
                     let mask = e.value_mask();
 
-                    if server_state.can_change_position(e.window()) {
+                    let imposed = server_state.imposed_dims(e.window());
+                    if imposed.is_none() && server_state.can_change_position(e.window()) {
                         if mask.contains(x::ConfigWindowMask::X) {
                             list.push(x::ConfigWindow::X(e.x().into()));
                         }
@@ -495,11 +496,13 @@ impl XState {
                             list.push(x::ConfigWindow::Y(e.y().into()));
                         }
                     }
-                    if mask.contains(x::ConfigWindowMask::WIDTH) {
-                        list.push(x::ConfigWindow::Width(e.width().into()));
-                    }
-                    if mask.contains(x::ConfigWindowMask::HEIGHT) {
-                        list.push(x::ConfigWindow::Height(e.height().into()));
+                    if imposed.is_none() {
+                        if mask.contains(x::ConfigWindowMask::WIDTH) {
+                            list.push(x::ConfigWindow::Width(e.width().into()));
+                        }
+                        if mask.contains(x::ConfigWindowMask::HEIGHT) {
+                            list.push(x::ConfigWindow::Height(e.height().into()));
+                        }
                     }
 
                     unwrap_or_skip_bad_window_cont!(self.connection.send_and_check_request(
@@ -508,6 +511,27 @@ impl XState {
                             value_list: &list,
                         }
                     ));
+                    if let Some(dims) = imposed {
+                        // Nothing changes, and programs wait for an answer (ICCCM 4.1.5).
+                        unwrap_or_skip_bad_window_cont!(self.connection.send_and_check_request(
+                            &x::SendEvent {
+                                propagate: false,
+                                destination: x::SendEventDest::Window(e.window()),
+                                event_mask: x::EventMask::STRUCTURE_NOTIFY,
+                                event: &x::ConfigureNotifyEvent::new(
+                                    e.window(),
+                                    e.window(),
+                                    x::WINDOW_NONE,
+                                    dims.x,
+                                    dims.y,
+                                    dims.width,
+                                    dims.height,
+                                    0,
+                                    false,
+                                ),
+                            }
+                        ));
+                    }
                 }
                 xcb::Event::X(x::Event::ClientMessage(e)) => {
                     self.handle_client_message(e, server_state);

@@ -390,6 +390,8 @@ impl SurfaceEvents {
                     let prev_fs = toplevel.fullscreen;
                     toplevel.fullscreen =
                         states.contains(&(u32::from(xdg_toplevel::State::Fullscreen) as u8));
+                    toplevel.maximized =
+                        states.contains(&(u32::from(xdg_toplevel::State::Maximized) as u8));
                     if toplevel.fullscreen != prev_fs {
                         state.connection.set_fullscreen(
                             *data.get::<&x::Window>().unwrap(),

@@ -2895,3 +2895,53 @@ fn a_program_that_hangs_holds_up_a_paste_for_a_moment() {
     let other = connection.new_window(connection.root, 0, 0, 20, 20, false);
     f.map_as_toplevel(&mut connection, other);
 }
+
+#[test]
+fn a_maximized_window_keeps_its_size() {
+    let mut f = Fixture::new();
+    let mut connection = Connection::new(&f.display);
+    let window = connection.new_window(connection.root, 0, 0, 20, 20, false);
+    let surface = f.map_as_toplevel(&mut connection, window);
+    let resize = |connection: &Connection, width, height| {
+        connection
+            .send_and_check_request(&x::ConfigureWindow {
+                window,
+                value_list: &[
+                    x::ConfigWindow::Width(width),
+                    x::ConfigWindow::Height(height),
+                ],
+            })
+            .unwrap();
+    };
+    let size = |connection: &Connection| {
+        let drawable = x::Drawable::Window(window);
+        let geometry = connection.get_reply(&x::GetGeometry { drawable });
+        (geometry.width(), geometry.height())
+    };
+    resize(&connection, 40, 30);
+    f.wait_and_dispatch();
+    assert_eq!(size(&connection), (40, 30));
+
+    let maximized = vec![xdg_toplevel::State::Maximized];
+    f.testwl.configure_toplevel(surface, 200, 100, maximized);
+    f.wait_and_dispatch();
+    connection
+        .send_and_check_request(&x::ChangeWindowAttributes {
+            window,
+            value_list: &[x::Cw::EventMask(x::EventMask::STRUCTURE_NOTIFY)],
+        })
+        .unwrap();
+    resize(&connection, 40, 30);
+    f.wait_and_dispatch();
+    assert_eq!(size(&connection), (200, 100));
+    let xcb::Event::X(x::Event::ConfigureNotify(answer)) = connection.await_event() else {
+        panic!("no answer");
+    };
+    assert_eq!((answer.width(), answer.height()), (200, 100));
+
+    f.testwl.configure_toplevel(surface, 0, 0, vec![]);
+    f.wait_and_dispatch();
+    resize(&connection, 40, 30);
+    f.wait_and_dispatch();
+    assert_eq!(size(&connection), (40, 30));
+}
