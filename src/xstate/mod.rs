@@ -25,22 +25,22 @@ enum MaybeBadWindow {
 impl From<xcb::Error> for MaybeBadWindow {
     fn from(value: xcb::Error) -> Self {
         match value {
-            xcb::Error::Protocol(xcb::ProtocolError::X(
-                x::Error::Window(_) | x::Error::Drawable(_),
-                _,
-            )) => Self::BadWindow,
+            xcb::Error::Protocol(error) => error.into(),
             other => Self::Other(other),
         }
     }
 }
 impl From<xcb::ProtocolError> for MaybeBadWindow {
     fn from(value: xcb::ProtocolError) -> Self {
-        match value {
-            xcb::ProtocolError::X(x::Error::Window(_) | x::Error::Drawable(_), _) => {
-                Self::BadWindow
-            }
-            other => Self::Other(xcb::Error::Protocol(other)),
+        // Programs ask for things that cannot be had, such as a window of 40000 pixels. The others
+        // must not end with that.
+        if !matches!(
+            value,
+            xcb::ProtocolError::X(x::Error::Window(_) | x::Error::Drawable(_), _)
+        ) {
+            warn!("A request about a window failed: {value:?}");
         }
+        Self::BadWindow
     }
 }
 
@@ -449,7 +449,7 @@ impl XState {
                         .unwrap();
 
                     let active_win: &[x::Window] = active_win.value();
-                    if active_win[0] == e.window() {
+                    if active_win.first() == Some(&e.window()) {
                         let restore_to = server_state.focus_restore_target();
                         server_state.connection.focus_window(restore_to, None);
                     }
@@ -888,16 +888,20 @@ impl XState {
                 }
             }
             x if x == x::ATOM_WM_NAME => {
-                let name = unwrap_or_skip_bad_window_ret!(self.get_wm_name(window)).unwrap();
-                server_state.set_win_title(window, name);
+                // It may be gone again by now, as what follows.
+                if let Some(name) = unwrap_or_skip_bad_window_ret!(self.get_wm_name(window)) {
+                    server_state.set_win_title(window, name);
+                }
             }
             x if x == self.atoms.net_wm_name => {
-                let name = unwrap_or_skip_bad_window_ret!(self.get_net_wm_name(window)).unwrap();
-                server_state.set_win_title(window, name);
+                if let Some(name) = unwrap_or_skip_bad_window_ret!(self.get_net_wm_name(window)) {
+                    server_state.set_win_title(window, name);
+                }
             }
             x if x == x::ATOM_WM_CLASS => {
-                let class = unwrap_or_skip_bad_window_ret!(self.get_wm_class(window)).unwrap();
-                server_state.set_win_class(window, class);
+                if let Some(class) = unwrap_or_skip_bad_window_ret!(self.get_wm_class(window)) {
+                    server_state.set_win_class(window, class);
+                }
             }
             x if x == self.atoms.motif_wm_hints => {
                 if let Some(motif_hints) =

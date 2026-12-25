@@ -170,8 +170,8 @@ impl WindowData {
         }
 
         let dims = &mut self.attrs.dims;
-        dims.x += (offset.x - self.output_offset.x) as i16;
-        dims.y += (offset.y - self.output_offset.y) as i16;
+        dims.x = dims.x.saturating_add((offset.x - self.output_offset.x) as i16);
+        dims.y = dims.y.saturating_add((offset.y - self.output_offset.y) as i16);
         self.output_offset = offset;
 
         if connection.set_window_dims(
@@ -1782,8 +1782,9 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
             1.max((window.attrs.dims.width as f64 / initial_scale).ceil() as i32),
             1.max((window.attrs.dims.height as f64 / initial_scale).ceil() as i32),
         );
-        let x = ((window.attrs.dims.x - parent_dims.x) as f64 / initial_scale) as i32;
-        let y = ((window.attrs.dims.y - parent_dims.y) as f64 / initial_scale) as i32;
+        let offset = |of: i16, from: i16| i32::from(of) - i32::from(from);
+        let x = (offset(window.attrs.dims.x, parent_dims.x) as f64 / initial_scale) as i32;
+        let y = (offset(window.attrs.dims.y, parent_dims.y) as f64 / initial_scale) as i32;
         positioner.set_offset(x, y);
         positioner.set_anchor(Anchor::TopLeft);
         positioner.set_gravity(Gravity::BottomRight);

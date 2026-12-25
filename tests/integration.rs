@@ -2945,3 +2945,62 @@ fn a_maximized_window_keeps_its_size() {
     f.wait_and_dispatch();
     assert_eq!(size(&connection), (40, 30));
 }
+
+#[test]
+fn odd_programs_end_nothing() {
+    let mut f = Fixture::new();
+    let mut connection = Connection::new(&f.display);
+    let window = connection.new_window(connection.root, 0, 0, 20, 20, false);
+    f.map_as_toplevel(&mut connection, window);
+
+    // No window of an X server can be that large.
+    connection.send_request(&x::ConfigureWindow {
+        window,
+        value_list: &[x::ConfigWindow::Width(40000)],
+    });
+    // It is gone by the time somebody reads it.
+    for property in [x::ATOM_WM_NAME, x::ATOM_WM_CLASS] {
+        connection.send_request(&x::ChangeProperty {
+            mode: x::PropMode::Replace,
+            window,
+            property,
+            r#type: x::ATOM_STRING,
+            data: b"name",
+        });
+        connection.send_request(&x::DeleteProperty { window, property });
+    }
+    connection.send_request(&x::DeleteProperty {
+        window: connection.root,
+        property: connection.atoms.net_active_window,
+    });
+    assert!(connection.is_alive());
+    f.wait_and_dispatch();
+    let other = connection.new_window(connection.root, 0, 0, 20, 20, false);
+    f.map_as_toplevel(&mut connection, other);
+    connection.unmap_window(other);
+    f.wait_and_dispatch();
+    assert!(connection.is_alive());
+
+    // It has nothing to offer, and says so each time.
+    connection.set_selection_owner(window, connection.atoms.clipboard);
+    let mut asked = 0;
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_millis(500) {
+        match connection.poll_for_event().unwrap() {
+            Some(xcb::Event::X(x::Event::SelectionRequest(request))) => {
+                asked += 1;
+                connection.set_property::<x::Atom>(
+                    request.requestor(),
+                    x::ATOM_ATOM,
+                    request.property(),
+                    &[],
+                );
+                connection.send_selection_notify(&request);
+            }
+            Some(other) => panic!("{other:?}"),
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    assert_eq!(asked, 2);
+    f.map_as_toplevel(&mut connection, other);
+}

@@ -319,6 +319,8 @@ struct SelectionData<T: SelectionType> {
     atom: x::Atom,
     targets_atom: x::Atom,
     current_selection: Option<CurrentSelection<T>>,
+    /// The owner was asked for its types once more.
+    is_retry: bool,
 }
 
 // This is a trait so that we can use &dyn
@@ -331,6 +333,7 @@ trait SelectionDataImpl {
         atoms: &super::Atoms,
         owner: x::Window,
         timestamp: u32,
+        is_retry: bool,
     );
     fn handle_target_list(
         &mut self,
@@ -362,6 +365,7 @@ impl<T: SelectionType> SelectionData<T> {
             atom,
             targets_atom,
             current_selection: None,
+            is_retry: false,
         }
     }
     fn wayland_selection_mut(&mut self) -> Option<&mut WaylandSelection<T>> {
@@ -429,7 +433,9 @@ impl<T: SelectionType> SelectionDataImpl for SelectionData<T> {
         atoms: &super::Atoms,
         owner: x::Window,
         timestamp: u32,
+        is_retry: bool,
     ) {
+        self.is_retry = is_retry;
         // Grab targets
         match connection.send_and_check_request(&x::ConvertSelection {
             requestor: wm_window,
@@ -477,6 +483,10 @@ impl<T: SelectionType> SelectionDataImpl for SelectionData<T> {
         };
 
         let targets: &[x::Atom] = reply.value();
+        if targets.is_empty() && self.is_retry {
+            warn!("The selection has no types");
+            return;
+        }
         if targets.is_empty() {
             warn!("Got empty selection target list, trying again...");
             match connection.wait_for_reply(connection.send_request(&x::GetSelectionOwner {
@@ -489,6 +499,7 @@ impl<T: SelectionType> SelectionDataImpl for SelectionData<T> {
                         atoms,
                         reply.owner(),
                         self.last_selection_timestamp,
+                        true,
                     );
                 }
                 Ok(_) => {
@@ -973,6 +984,7 @@ impl XState {
                             &self.atoms,
                             e.owner(),
                             e.timestamp(),
+                            false,
                         );
                     }
                     xcb::xfixes::SelectionEvent::SelectionClientClose
