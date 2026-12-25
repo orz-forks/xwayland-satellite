@@ -147,14 +147,10 @@ impl<S: X11Selection> InnerServerState<S> {
             let SelectionData::X11 { inner, .. } = state.source.insert(data) else {
                 unreachable!();
             };
-            if let Some(serial) = self
-                .last_kb_serial
-                .as_ref()
-                .map(|(_seat, serial)| serial)
-                .copied()
-            {
-                T::set_selection(inner, state.device.as_ref().unwrap(), serial);
-            }
+            // Some compositors take it from a program the user is not in, as one they started from a
+            // terminal.
+            let serial = self.last_kb_serial.as_ref().map_or(0, |(_, serial)| *serial);
+            T::set_selection(inner, state.device.as_ref().unwrap(), serial);
         }
     }
 
