@@ -149,7 +149,10 @@ impl<S: X11Selection> InnerServerState<S> {
             };
             // Some compositors take it from a program the user is not in, as one they started from a
             // terminal.
-            let serial = self.last_kb_serial.as_ref().map_or(0, |(_, serial)| *serial);
+            let serial = self
+                .last_kb_serial
+                .as_ref()
+                .map_or(0, |(_, serial)| *serial);
             T::set_selection(inner, state.device.as_ref().unwrap(), serial);
         }
     }

@@ -14,7 +14,7 @@ use crate::xstate::{
 use crate::{X11Selection, XConnection, timespec_from_millis};
 use clientside::MyWorld;
 use decoration::{DecorationsData, DecorationsDataSatellite};
-use hecs::Entity;
+use hecs::{DynamicBundle, Entity};
 use log::{debug, error, warn};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::Timespec;
@@ -1081,7 +1081,41 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
             return;
         };
 
-        self.world.insert(id, (SurfaceSerial(serial),)).unwrap();
+        let serial = SurfaceSerial(serial);
+        // Xwayland says the number of the surface on another connection, which may be read first.
+        let surface = self
+            .world
+            .query_mut::<&SurfaceSerial>()
+            .with::<&client::wl_surface::WlSurface>()
+            .without::<&x::Window>()
+            .into_iter()
+            .find(|(_, surface_serial)| **surface_serial == serial)
+            .map(|(entity, _)| entity);
+        self.world.insert(id, (serial,)).unwrap();
+        if let Some(surface) = surface {
+            self.associate(id, surface);
+        }
+    }
+
+    /// Makes one of a window and of the surface with the same serial, and shows it if it is mapped.
+    pub(super) fn associate(&mut self, window: Entity, surface: Entity) {
+        let bundle = self.world.take(window).unwrap();
+        if !bundle.has::<x::Window>() {
+            warn!("The window of {surface:?} has been destroyed?");
+            return;
+        }
+        let mut builder = hecs::EntityBuilder::new();
+        builder.add_bundle(bundle);
+        self.world.insert(surface, builder.build()).unwrap();
+        self.world.remove_one::<SurfaceSerial>(surface).unwrap();
+        let data = self.world.entity(surface).unwrap();
+        let win = data.get::<&x::Window>().as_deref().copied().unwrap();
+        let is_mapped = data.get::<&WindowData>().unwrap().mapped;
+        self.windows.insert(win, surface);
+        debug!("associate {surface:?} with {win:?}");
+        if is_mapped && self.create_role_window(win, surface) {
+            self.activate_window(win);
+        }
     }
 
     pub fn can_change_position(&self, window: x::Window) -> bool {

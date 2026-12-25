@@ -1,5 +1,5 @@
 use super::*;
-use hecs::{CommandBuffer, DynamicBundle};
+use hecs::CommandBuffer;
 use log::{debug, error, trace, warn};
 use macros::simple_event_shunt;
 use std::sync::{Arc, OnceLock};
@@ -1552,7 +1552,6 @@ impl<S: X11Selection> Dispatch<XwaylandSurfaceV1, Entity> for InnerServerState<S
                 serial_lo,
                 serial_hi,
             } => {
-                let surface_id = state.world.get::<&WlSurface>(*entity).unwrap().id();
                 let serial = SurfaceSerial([serial_lo, serial_hi]);
                 let win_entity = state
                     .world
@@ -1563,26 +1562,7 @@ impl<S: X11Selection> Dispatch<XwaylandSurfaceV1, Entity> for InnerServerState<S
                     .map(|i| i.0);
 
                 if let Some(win_entity) = win_entity {
-                    let bundle = state.world.take(win_entity).unwrap();
-                    if !bundle.has::<x::Window>() {
-                        warn!(
-                            "Window with same serial ({serial:?}) as {surface_id} has been destroyed?"
-                        );
-                        return;
-                    }
-                    let mut builder = hecs::EntityBuilder::new();
-                    builder.add_bundle(bundle);
-                    state.world.insert(*entity, builder.build()).unwrap();
-                    state.world.remove_one::<SurfaceSerial>(*entity).unwrap();
-                    let data = state.world.entity(*entity).unwrap();
-                    let win = data.get::<&x::Window>().as_deref().copied().unwrap();
-                    state.windows.insert(win, *entity);
-                    debug!("associate {surface_id} with {win:?} (serial {serial:?})");
-                    if data.get::<&WindowData>().unwrap().mapped
-                        && state.create_role_window(win, *entity)
-                    {
-                        state.activate_window(win);
-                    }
+                    state.associate(win_entity, *entity);
                 } else {
                     state.world.insert(*entity, (serial,)).unwrap();
                 }

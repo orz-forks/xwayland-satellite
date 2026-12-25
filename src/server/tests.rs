@@ -689,6 +689,10 @@ impl TestFixture<FakeXConnection> {
             serial_hi,
         })
         .unwrap();
+        // Each of the two comes first at times.
+        if self.surface_serial.is_multiple_of(2) {
+            self.run();
+        }
         self.satellite
             .set_window_serial(window, [serial_lo, serial_hi]);
     }
