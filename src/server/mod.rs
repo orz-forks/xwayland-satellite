@@ -170,8 +170,12 @@ impl WindowData {
         }
 
         let dims = &mut self.attrs.dims;
-        dims.x = dims.x.saturating_add((offset.x - self.output_offset.x) as i16);
-        dims.y = dims.y.saturating_add((offset.y - self.output_offset.y) as i16);
+        dims.x = dims
+            .x
+            .saturating_add((offset.x - self.output_offset.x) as i16);
+        dims.y = dims
+            .y
+            .saturating_add((offset.y - self.output_offset.y) as i16);
         self.output_offset = offset;
 
         if connection.set_window_dims(
@@ -1316,33 +1320,23 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
             return;
         };
 
-        let Some(last_focused_toplevel) = self.last_focused_toplevel else {
-            warn!("No last focused toplevel, cannot focus window {window:?}");
-            return;
-        };
-
-        let Some(data) = self
-            .windows
-            .get(&last_focused_toplevel)
-            .copied()
-            .and_then(|id| self.world.entity(id).ok())
-        else {
-            warn!("Unknown last focused toplevel, cannot focus window {window:?}");
-            return;
-        };
-
-        let Some(surface) = data.get::<&client::wl_surface::WlSurface>() else {
-            warn!("Last focused toplevel has no surface, cannot focus window {window:?}");
-            return;
-        };
+        // Without one, the compositor is asked all the same. It may show that the window wants
+        // attention.
+        let focused = self.last_focused_toplevel.and_then(|focused| {
+            let data = self.world.entity(*self.windows.get(&focused)?).ok()?;
+            let surface = data.get::<&client::wl_surface::WlSurface>()?;
+            let app_id = data.get::<&WindowData>()?.attrs.class.clone();
+            Some((app_id, (*surface).clone()))
+        });
+        let (app_id, surface) = focused.unzip();
         activation_state.request_token_with_data(
             &self.qh,
             clientside::ActivationData::new(
                 window,
                 smithay_client_toolkit::activation::RequestData {
-                    app_id: data.get::<&WindowData>().unwrap().attrs.class.clone(),
+                    app_id: app_id.flatten(),
                     seat_and_serial: self.last_kb_serial.clone(),
-                    surface: Some((*surface).clone()),
+                    surface,
                 },
             ),
         );

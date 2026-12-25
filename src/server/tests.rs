@@ -3511,8 +3511,10 @@ fn every_toplevel_is_activated_with_the_token_of_its_process() {
         let id = f.check_new_surface();
         let activations = f.testwl.activations();
         let of_window = activations.iter().filter(|(surface, _)| *surface == id);
+        // The compositor may have given one of its own as well.
         of_window
             .map(|(_, token)| token.clone())
+            .filter(|token| token.starts_with("of "))
             .collect::<Vec<_>>()
     };
 
